@@ -39,9 +39,14 @@ func TestTcpLatencyAndBatch(t *testing.T) {
 		{ID: "a", Address: "127.0.0.1", Port: addr.Port},
 		{ID: "b", Address: "127.0.0.1", Port: addr.Port},
 	}
-	RunBatch(context.Background(), cfg, profiles, "", func(r Result) { results = append(results, r) })
+	RunBatch(context.Background(), cfg, profiles, func(r Result) { results = append(results, r) })
 	if len(results) != 2 {
 		t.Fatalf("results = %d", len(results))
+	}
+	for _, r := range results {
+		if r.Err != nil || r.LatencyMs <= 0 {
+			t.Fatalf("unexpected batch result: %+v", r)
+		}
 	}
 }
 
@@ -56,7 +61,7 @@ func TestRunBatchCallbackWhenContextCanceled(t *testing.T) {
 	}
 	var mu sync.Mutex
 	got := map[string]bool{}
-	RunBatch(ctx, cfg, profiles, "", func(r Result) {
+	RunBatch(ctx, cfg, profiles, func(r Result) {
 		mu.Lock()
 		got[r.ProfileID] = true
 		mu.Unlock()

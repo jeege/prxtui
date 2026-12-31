@@ -111,14 +111,9 @@ func TcpLatency(ctx context.Context, p *model.Profile, timeout time.Duration) (i
 	return ms, nil
 }
 
-// TestLatency 测试单个节点延迟：核心运行时经由本地代理请求 PingURL，否则回退 TCP 握手。
-func TestLatency(ctx context.Context, cfg *model.Config, p model.Profile, proxyAddr string) (int, error) {
-	if proxyAddr != "" {
-		ms, err := LatencyViaProxy(ctx, cfg, proxyAddr, pingURL(cfg))
-		if err == nil {
-			return ms, nil
-		}
-	}
+// TestLatency 测试单个节点延迟：直连节点地址测量 TCP 握手耗时。
+// 不经本地代理，避免批量测试共用活动节点导致结果失真或受核心状态影响。
+func TestLatency(ctx context.Context, cfg *model.Config, p model.Profile) (int, error) {
 	return TcpLatency(ctx, &p, timeoutOf(cfg))
 }
 
@@ -172,7 +167,7 @@ func TestInteractiveLatency(ctx context.Context, cfg *model.Config, proxyAddr st
 }
 
 // RunBatch 并发测试多个节点延迟，每个节点保证回调一次。
-func RunBatch(ctx context.Context, cfg *model.Config, profiles []model.Profile, proxyAddr string, fn func(Result)) {
+func RunBatch(ctx context.Context, cfg *model.Config, profiles []model.Profile, fn func(Result)) {
 	concurrency := 8
 	if cfg != nil && cfg.SpeedTest.Concurrency > 0 {
 		concurrency = cfg.SpeedTest.Concurrency
@@ -191,7 +186,7 @@ func RunBatch(ctx context.Context, cfg *model.Config, profiles []model.Profile, 
 				return
 			}
 			defer func() { <-sem }()
-			ms, err := TestLatency(ctx, cfg, p, proxyAddr)
+			ms, err := TestLatency(ctx, cfg, p)
 			fn(Result{ProfileID: p.ID, LatencyMs: ms, Err: err})
 		}()
 	}

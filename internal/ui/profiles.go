@@ -376,16 +376,16 @@ func (a *App) clearAllDelays() {
 func (a *App) latencyCmd(p model.Profile) tea.Cmd {
 	cfgCopy := *a.st.Config
 	cfg := &cfgCopy
-	proxyAddr := ""
-	if a.mgr.Running() {
-		proxyAddr = core.LocalProxyAddr(cfg)
-	}
 	id := p.ID
 	a.setStatus("正在测试 " + p.Remarks + " ...")
+	timeout := time.Duration(cfg.SpeedTest.Timeout) * time.Second
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.SpeedTest.Timeout)*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout+2*time.Second)
 		defer cancel()
-		ms, err := nettest.TestLatency(ctx, cfg, p, proxyAddr)
+		ms, err := nettest.TestLatency(ctx, cfg, p)
 		if err != nil {
 			ms = model.DelayFailed
 		}
@@ -397,10 +397,6 @@ func (a *App) testAllLatencyCmd() tea.Cmd {
 	profiles := append([]model.Profile(nil), a.st.Profiles...)
 	cfgCopy := *a.st.Config
 	cfg := &cfgCopy
-	proxyAddr := ""
-	if a.mgr.Running() {
-		proxyAddr = core.LocalProxyAddr(cfg)
-	}
 	ch := make(chan nettest.Result, len(profiles))
 	a.latencyCh = ch
 	a.latencyTotal = len(profiles)
@@ -416,7 +412,7 @@ func (a *App) testAllLatencyCmd() tea.Cmd {
 			defer close(ch)
 			ctx, cancel := context.WithTimeout(context.Background(), timeout)
 			defer cancel()
-			nettest.RunBatch(ctx, cfg, profiles, proxyAddr, func(r nettest.Result) {
+			nettest.RunBatch(ctx, cfg, profiles, func(r nettest.Result) {
 				ch <- r
 			})
 		}()
@@ -425,7 +421,7 @@ func (a *App) testAllLatencyCmd() tea.Cmd {
 }
 
 // latencyBatchTimeout 计算批量延迟测试的总超时：
-// 按并发批次估算，每个节点最多经历代理测试与 TCP 回退两次单节点超时。
+// 按并发批次估算，每个节点最多一次单节点超时，并预留调度余量。
 func latencyBatchTimeout(cfg *model.Config, count int) time.Duration {
 	nodeTimeout := 10 * time.Second
 	concurrency := 8
@@ -441,7 +437,7 @@ func latencyBatchTimeout(cfg *model.Config, count int) time.Duration {
 		return nodeTimeout + 10*time.Second
 	}
 	batches := (count + concurrency - 1) / concurrency
-	return time.Duration(batches)*(2*nodeTimeout+time.Second) + 15*time.Second
+	return time.Duration(batches)*(nodeTimeout+time.Second) + 15*time.Second
 }
 
 // drainLatencyResults 从批量测试通道读取已完成的结果，实时更新延迟与进度。

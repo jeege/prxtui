@@ -238,7 +238,7 @@ func TestLatencyBatchTimeoutScalesWithCount(t *testing.T) {
 	if small >= large {
 		t.Fatalf("timeout should scale: small=%v large=%v", small, large)
 	}
-	if large < time.Duration(1000/8)*20*time.Second {
+	if large < time.Duration(1000/8)*10*time.Second {
 		t.Fatalf("large timeout too short: %v", large)
 	}
 }
