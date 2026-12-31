@@ -131,6 +131,7 @@ type App struct {
 	statSnap        stats.Snapshot
 	conns           []stats.ConnInfo
 	testingAll      bool
+	testingReal     bool
 	latencyCh       chan nettest.Result
 	latencyTotal    int
 	latencyDone     int
@@ -703,7 +704,8 @@ func (a *App) viewHelp(height int) string {
 		"  Home/H 回到顶部               End/G 跳到底部",
 		"  Enter 激活并启动/重启核心      Space 设为活动节点",
 		"  x     启动/停止核心            t     测试当前节点延迟",
-		"  T     测试全部节点延迟(清空旧结果)  b  通过代理测速",
+		"  T     测试全部节点延迟(清空旧结果)  R  批量真连接测速",
+		"  b     通过代理测速",
 		"  a     添加分享链接/订阅地址    e     修改备注",
 		"  d     删除节点                  u     复制分享链接",
 		"  /     搜索过滤                  c     清除过滤",

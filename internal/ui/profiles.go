@@ -52,7 +52,7 @@ func (a *App) viewProfiles(height int) string {
 		}
 		title += "  过滤: " + label
 	}
-	lines = append(lines, titleStyle.Render(title)+"  "+mutedStyle.Render("↑↓ 移动 | PgUp/PgDn 翻页 | Ctrl+U/D 半页 | Home/H 顶部 | End/G 底部 | Enter 激活 | x 启停 | t/T 延迟 | b 测速 | a 添加 | e 备注 | d 删除 | u 复制 | / 搜索 | g 分组 | s 排序 | D 去重 | I 删无效 | C 预览"))
+	lines = append(lines, titleStyle.Render(title)+"  "+mutedStyle.Render("↑↓ 移动 | PgUp/PgDn 翻页 | Ctrl+U/D 半页 | Home/H 顶部 | End/G 底部 | Enter 激活 | x 启停 | t/T 延迟 | R 真连接测速 | b 测速 | a 添加 | e 备注 | d 删除 | u 复制 | / 搜索 | g 分组 | s 排序 | D 去重 | I 删无效 | C 预览"))
 	header := padRight("", 2) + " " + padRight("备注", remarksW) + " " + padRight("协议", 8) + " " + padRight("地址", addrW) + " " + padRight("传输", transW) + " " + padLeft("延迟", 7) + " " + padLeft("测速", 10)
 	lines = append(lines, headStyle.Render(header))
 
@@ -152,8 +152,23 @@ func (a *App) updateProfiles(msg tea.KeyMsg) tea.Cmd {
 		}
 		a.clearAllDelays()
 		a.testingAll = true
+		a.testingReal = false
 		a.setStatus(fmt.Sprintf("正在测试 %d 个节点延迟...", len(a.st.Profiles)))
 		return a.testAllLatencyCmd()
+	case "R":
+		if a.testingAll {
+			a.setStatus("正在测试全部节点，请稍候...")
+			return nil
+		}
+		if len(a.st.Profiles) == 0 {
+			a.setStatus("暂无节点需要测试")
+			return nil
+		}
+		a.clearAllDelays()
+		a.testingAll = true
+		a.testingReal = true
+		a.setStatus(fmt.Sprintf("正在对 %d 个节点进行真连接测速...", len(a.st.Profiles)))
+		return a.testRealLatencyCmd()
 	case "b":
 		p := a.currentProfile()
 		if p == nil {
@@ -420,6 +435,60 @@ func (a *App) testAllLatencyCmd() tea.Cmd {
 	}
 }
 
+func (a *App) testRealLatencyCmd() tea.Cmd {
+	profiles := append([]model.Profile(nil), a.st.Profiles...)
+	cfgCopy := *a.st.Config
+	cfg := &cfgCopy
+	home := a.st.Home
+	ch := make(chan nettest.Result, len(profiles))
+	a.latencyCh = ch
+	a.latencyTotal = len(profiles)
+	a.latencyDone = 0
+	a.latencyFailed = 0
+	a.latencyCursorID = ""
+	if p := a.currentProfile(); p != nil {
+		a.latencyCursorID = p.ID
+	}
+	timeout := realLatencyBatchTimeout(cfg, len(profiles))
+	return func() tea.Msg {
+		go func() {
+			defer close(ch)
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
+			nettest.RunRealBatch(ctx, cfg, home, profiles, func(r nettest.Result) {
+				ch <- r
+			})
+		}()
+		return nil
+	}
+}
+
+// realLatencyBatchTimeout 计算批量真连接测试的总超时：
+// 按核心进程分块估算，每块预留节点超时与启动时间。
+func realLatencyBatchTimeout(cfg *model.Config, count int) time.Duration {
+	nodeTimeout := 10 * time.Second
+	concurrency := 8
+	if cfg != nil {
+		if cfg.SpeedTest.Timeout > 0 {
+			nodeTimeout = time.Duration(cfg.SpeedTest.Timeout) * time.Second
+		}
+		if cfg.SpeedTest.Concurrency > 0 {
+			concurrency = cfg.SpeedTest.Concurrency
+		}
+	}
+	if concurrency > 16 {
+		concurrency = 16
+	}
+	if concurrency < 1 {
+		concurrency = 1
+	}
+	if count <= 0 {
+		return nodeTimeout + 10*time.Second
+	}
+	chunks := (count + concurrency - 1) / concurrency
+	return time.Duration(chunks)*(nodeTimeout+9*time.Second) + 15*time.Second
+}
+
 // latencyBatchTimeout 计算批量延迟测试的总超时：
 // 按并发批次估算，每个节点最多一次单节点超时，并预留调度余量。
 func latencyBatchTimeout(cfg *model.Config, count int) time.Duration {
@@ -446,17 +515,23 @@ func (a *App) drainLatencyResults() {
 		return
 	}
 	updated := false
+	real := a.testingReal
 	for {
 		select {
 		case r, ok := <-a.latencyCh:
 			if !ok {
 				a.latencyCh = nil
 				a.testingAll = false
+				a.testingReal = false
 				if updated {
 					_ = a.st.SaveProfiles()
 				}
 				a.syncCursorToProfile(a.latencyCursorID)
-				a.setStatus(fmt.Sprintf("延迟测试完成：共 %d 个，失败 %d 个", a.latencyTotal, a.latencyFailed))
+				if real {
+					a.setStatus(fmt.Sprintf("真连接测速完成：共 %d 个，失败 %d 个", a.latencyTotal, a.latencyFailed))
+				} else {
+					a.setStatus(fmt.Sprintf("延迟测试完成：共 %d 个，失败 %d 个", a.latencyTotal, a.latencyFailed))
+				}
 				return
 			}
 			a.latencyDone++
@@ -475,7 +550,11 @@ func (a *App) drainLatencyResults() {
 				_ = a.st.SaveProfiles()
 				a.syncCursorToProfile(a.latencyCursorID)
 			}
-			a.setStatus(fmt.Sprintf("正在测试全部节点延迟... (%d/%d，失败 %d)", a.latencyDone, a.latencyTotal, a.latencyFailed))
+			prefix := "正在测试全部节点延迟"
+			if real {
+				prefix = "正在进行真连接测速"
+			}
+			a.setStatus(fmt.Sprintf("%s... (%d/%d，失败 %d)", prefix, a.latencyDone, a.latencyTotal, a.latencyFailed))
 			return
 		}
 	}

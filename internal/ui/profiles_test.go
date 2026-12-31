@@ -229,6 +229,66 @@ func TestDrainLatencyResults(t *testing.T) {
 	}
 }
 
+func TestProfilesRealBatchKey(t *testing.T) {
+	app, st := newProfilesTestApp(t)
+	st.Profiles = []model.Profile{
+		{ID: "a", ConfigType: model.TypeVLESS, Remarks: "A", Address: "a.example.com", Port: 443, Password: "u", Delay: 55, Speed: 2.1},
+		{ID: "b", ConfigType: model.TypeVLESS, Remarks: "B", Address: "b.example.com", Port: 443, Password: "u", Delay: model.DelayFailed, Speed: 1.2},
+	}
+	st.Config.IndexID = "a"
+
+	press(app, keyRunes("R"))
+	if !app.testingAll || !app.testingReal || app.latencyCh == nil {
+		t.Fatalf("real batch should start: testingAll=%v testingReal=%v ch=%v", app.testingAll, app.testingReal, app.latencyCh)
+	}
+	for _, p := range st.Profiles {
+		if p.Delay != 0 {
+			t.Fatalf("old delay of %s should be cleared, got %d", p.ID, p.Delay)
+		}
+	}
+	if st.Profiles[0].Speed != 2.1 {
+		t.Fatalf("real test should keep speed, got %v", st.Profiles[0].Speed)
+	}
+	if !strings.Contains(app.status, "真连接测速") {
+		t.Fatalf("status = %q", app.status)
+	}
+	if app.latencyCh == nil {
+		t.Fatal("latency channel should be set")
+	}
+
+	app.latencyCh <- nettest.Result{ProfileID: "a", LatencyMs: 88}
+	app.drainLatencyResults()
+	if st.Profiles[0].Delay != 88 || !strings.Contains(app.status, "正在进行真连接测速") {
+		t.Fatalf("progress not applied: delay=%d status=%q", st.Profiles[0].Delay, app.status)
+	}
+	app.latencyCh <- nettest.Result{ProfileID: "b", Err: fmt.Errorf("blocked")}
+	close(app.latencyCh)
+	app.drainLatencyResults()
+	if app.testingAll || app.testingReal || app.latencyCh != nil {
+		t.Fatal("real test should finish")
+	}
+	if st.Profiles[1].Delay != model.DelayFailed || app.latencyFailed != 1 {
+		t.Fatalf("failed result not applied: delay=%d failed=%d", st.Profiles[1].Delay, app.latencyFailed)
+	}
+	if !strings.Contains(app.status, "真连接测速完成：共 2 个，失败 1 个") {
+		t.Fatalf("status = %q", app.status)
+	}
+}
+
+func TestRealLatencyBatchTimeoutScalesWithCount(t *testing.T) {
+	cfg := model.DefaultConfig()
+	cfg.SpeedTest.Timeout = 10
+	cfg.SpeedTest.Concurrency = 8
+	small := realLatencyBatchTimeout(cfg, 8)
+	large := realLatencyBatchTimeout(cfg, 1000)
+	if small >= large {
+		t.Fatalf("timeout should scale: small=%v large=%v", small, large)
+	}
+	if large < time.Duration(1000/8)*10*time.Second {
+		t.Fatalf("large timeout too short: %v", large)
+	}
+}
+
 func TestLatencyBatchTimeoutScalesWithCount(t *testing.T) {
 	cfg := model.DefaultConfig()
 	cfg.SpeedTest.Timeout = 10
